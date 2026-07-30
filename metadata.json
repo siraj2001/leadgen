@@ -1,0 +1,6 @@
+{
+  "name": "AI Lead Finder",
+  "description": "Discover, rank, and score qualified business leads for web development, software, AI automation, and digital services.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
