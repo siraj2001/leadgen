@@ -56,29 +56,22 @@ export default function App() {
   }, []);
 
   // Leads dataset state
-  const [leads, setLeads] = useState<BusinessLead[]>([]);
-  
-  // Fetch leads from Supabase when session exists
-  useEffect(() => {
-    if (!session || session.user.email !== 'siraj.kamaluddin@gmail.com') return;
-
-    const fetchLeads = async () => {
-      setIsLoading(true);
-      const { data, error } = await supabase
-        .from('leads')
-        .select('*')
-        .order('leadScore', { ascending: false });
-      
-      if (error) {
-        console.error('Error fetching leads:', error);
-      } else if (data) {
-        setLeads(data as BusinessLead[]);
+  const [leads, setLeads] = useState<BusinessLead[]>(() => {
+    const savedLeads = localStorage.getItem('ai_leads');
+    if (savedLeads) {
+      try {
+        return JSON.parse(savedLeads);
+      } catch (e) {
+        console.error('Failed to parse leads from local storage', e);
       }
-      setIsLoading(false);
-    };
-
-    fetchLeads();
-  }, [session]);
+    }
+    return [];
+  });
+  
+  // Persist leads to localStorage whenever they change
+  useEffect(() => {
+    localStorage.setItem('ai_leads', JSON.stringify(leads));
+  }, [leads]);
 
   // Filters state
   const [activeTab, setActiveTab] = useState<'all' | 'shortlisted' | 'followup'>('all');
@@ -120,11 +113,7 @@ export default function App() {
         const newLeads = data.leads.filter((l: BusinessLead) => !existingIds.has(l.id));
         
         if (newLeads.length > 0) {
-          // Insert into Supabase
-          const { error } = await supabase.from('leads').insert(newLeads);
-          if (error) throw error;
-
-          // Update local state
+          // Update local state (which automatically saves to localStorage via useEffect)
           setLeads((prev) => [...newLeads, ...prev]);
         }
       } else {
@@ -140,24 +129,15 @@ export default function App() {
 
   const handleAddCustomLead = async (newLead: BusinessLead) => {
     try {
-      const { error } = await supabase.from('leads').insert([newLead]);
-      if (error) throw error;
       setLeads((prev) => [newLead, ...prev]);
     } catch (err) {
       console.error('Error adding custom lead:', err);
-      alert('Failed to save lead to database.');
+      alert('Failed to save lead to local storage.');
     }
   };
 
   const handleUpdateStatus = async (leadId: string, status: 'new' | 'shortlisted' | 'followup') => {
     try {
-      const { error } = await supabase
-        .from('leads')
-        .update({ status })
-        .eq('id', leadId);
-      
-      if (error) throw error;
-      
       setLeads((prev) => 
         prev.map((lead) => 
           lead.id === leadId ? { ...lead, status } : lead
@@ -173,37 +153,53 @@ export default function App() {
     await supabase.auth.signOut();
   };
 
-  // Filter and sort leads
+  // Base filtered leads (applies all filters EXCEPT the tab status filter)
+  const baseFilteredLeads = useMemo(() => {
+    return leads.filter((lead) => {
+      if (filters.searchQuery.trim()) {
+        const q = filters.searchQuery.toLowerCase();
+        const matchName = lead.name.toLowerCase().includes(q);
+        const matchCategory = (lead.category || '').toLowerCase().includes(q);
+        const matchCity = (lead.city || '').toLowerCase().includes(q);
+        const matchIndustry = (lead.industry || '').toLowerCase().includes(q);
+        const matchOwner = (lead.owner || '').toLowerCase().includes(q);
+        if (!matchName && !matchCategory && !matchCity && !matchIndustry && !matchOwner) {
+          return false;
+        }
+      }
+
+      if (filters.priorityFilter !== 'ALL') {
+        if (lead.priority !== filters.priorityFilter) return false;
+      }
+
+      if (filters.missingWebsiteOnly) {
+        if (lead.hasWebsite || (lead.website && lead.website.trim().length > 0)) {
+          return false;
+        }
+      }
+
+      if (lead.leadScore < filters.minScore) return false;
+      
+      if (filters.serviceFilter) {
+        if (!lead.recommendedServices?.includes(filters.serviceFilter)) return false;
+      }
+
+      return true;
+    });
+  }, [leads, filters]);
+
+  // Tab Counts based on the base filters
+  const shortlistedCount = useMemo(() => baseFilteredLeads.filter(l => l.status === 'shortlisted').length, [baseFilteredLeads]);
+  const followupCount = useMemo(() => baseFilteredLeads.filter(l => l.status === 'followup').length, [baseFilteredLeads]);
+  const newCount = useMemo(() => baseFilteredLeads.filter(l => !l.status || l.status === 'new').length, [baseFilteredLeads]);
+
+  // Final filtered and sorted leads
   const filteredLeads = useMemo(() => {
-    return leads
+    return baseFilteredLeads
       .filter((lead) => {
+        if (activeTab === 'all' && (lead.status === 'shortlisted' || lead.status === 'followup')) return false;
         if (activeTab === 'shortlisted' && lead.status !== 'shortlisted') return false;
         if (activeTab === 'followup' && lead.status !== 'followup') return false;
-
-        if (filters.searchQuery.trim()) {
-          const q = filters.searchQuery.toLowerCase();
-          const matchName = lead.name.toLowerCase().includes(q);
-          const matchCategory = (lead.category || '').toLowerCase().includes(q);
-          const matchCity = (lead.city || '').toLowerCase().includes(q);
-          const matchIndustry = (lead.industry || '').toLowerCase().includes(q);
-          const matchOwner = (lead.owner || '').toLowerCase().includes(q);
-          if (!matchName && !matchCategory && !matchCity && !matchIndustry && !matchOwner) {
-            return false;
-          }
-        }
-
-        if (filters.priorityFilter !== 'ALL') {
-          if (lead.priority !== filters.priorityFilter) return false;
-        }
-
-        if (filters.missingWebsiteOnly) {
-          if (lead.hasWebsite || (lead.website && lead.website.trim().length > 0)) {
-            return false;
-          }
-        }
-
-        if (lead.leadScore < filters.minScore) return false;
-
         return true;
       })
       .sort((a, b) => {
@@ -214,7 +210,7 @@ export default function App() {
         if (filters.sortBy === 'name_asc') return a.name.localeCompare(b.name);
         return 0;
       });
-  }, [leads, filters]);
+  }, [baseFilteredLeads, activeTab, filters.sortBy]);
 
   // Get list of unique recommended services for filter options
   const availableServices = useMemo(() => {
@@ -300,7 +296,10 @@ export default function App() {
             }`}
           >
             <List className="h-4 w-4" />
-            <span>All Leads</span>
+            <span>New Leads</span>
+            <span className="ml-1.5 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 py-0.5 px-2 rounded-full text-xs">
+              {newCount}
+            </span>
           </button>
           <button
             onClick={() => setActiveTab('shortlisted')}
@@ -313,7 +312,7 @@ export default function App() {
             <Star className="h-4 w-4" />
             <span>Shortlisted</span>
             <span className="ml-1.5 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 py-0.5 px-2 rounded-full text-xs">
-              {leads.filter(l => l.status === 'shortlisted').length}
+              {shortlistedCount}
             </span>
           </button>
           <button
@@ -327,7 +326,7 @@ export default function App() {
             <CheckCircle className="h-4 w-4" />
             <span>Follow Up</span>
             <span className="ml-1.5 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 py-0.5 px-2 rounded-full text-xs">
-              {leads.filter(l => l.status === 'followup').length}
+              {followupCount}
             </span>
           </button>
         </div>
