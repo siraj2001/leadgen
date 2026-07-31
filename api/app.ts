@@ -1,6 +1,8 @@
 import express from "express";
 import { GoogleGenAI, Type } from "@google/genai";
 import dotenv from "dotenv";
+import rateLimit from "express-rate-limit";
+import crypto from "crypto";
 
 dotenv.config();
 
@@ -8,14 +10,37 @@ const app = express();
 
 app.use(express.json({ limit: "10mb" }));
 
-// Initialize Gemini Client
+// Rate limiting configuration for Gemini API endpoints
+const geminiApiLimiter = rateLimit({
+  windowMs: 1 * 60 * 1000, // 1 minute window
+  max: 5, // Limit each IP to 5 requests per window
+  message: { error: "Too many requests. Please wait a minute before trying again." },
+  standardHeaders: true, // Return rate limit info in the `RateLimit-*` headers
+  legacyHeaders: false, // Disable the `X-RateLimit-*` headers
+});
+
+app.use("/api/search-leads", geminiApiLimiter);
+app.use("/api/generate-pitch", geminiApiLimiter);
+
+let currentKeyIndex = 0;
+
+// Initialize Gemini Client with Key Rotation
 const getAi = () => {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    console.warn("GEMINI_API_KEY is missing in environment variables.");
+  // Support either GEMINI_API_KEYS (comma separated) or a single GEMINI_API_KEY
+  const rawKeys = process.env.GEMINI_API_KEYS || process.env.GEMINI_API_KEY || "";
+  const apiKeys = rawKeys.split(",").map(k => k.trim()).filter(Boolean);
+
+  if (apiKeys.length === 0) {
+    console.warn("No GEMINI API keys found in environment variables.");
+    return new GoogleGenAI({ apiKey: "dummy-key" });
   }
+
+  // Rotate to the next key (Round Robin)
+  const apiKey = apiKeys[currentKeyIndex];
+  currentKeyIndex = (currentKeyIndex + 1) % apiKeys.length;
+
   return new GoogleGenAI({
-    apiKey: apiKey || "dummy-key",
+    apiKey: apiKey,
     httpOptions: {
       headers: {
         "User-Agent": "aistudio-build",
@@ -79,6 +104,7 @@ Return a clean JSON array of objects.`;
       model: "gemini-3.6-flash",
       contents: prompt,
       config: {
+        tools: [{ googleSearch: {} }],
         responseMimeType: "application/json",
         responseSchema: {
           type: Type.ARRAY,
@@ -167,7 +193,7 @@ Return a clean JSON array of objects.`;
       else priority = "Very Low";
 
       return {
-        id: `lead-${Date.now()}-${idx}-${Math.random().toString(36).substring(2, 6)}`,
+        id: crypto.randomUUID(),
         name: lead.name || `${category} Business ${idx + 1}`,
         owner: lead.owner || undefined,
         category: lead.category || category,
@@ -200,6 +226,12 @@ Return a clean JSON array of objects.`;
     });
   } catch (error: any) {
     console.error("Error generating leads:", error);
+    if (error?.status === 429 || error?.message?.includes("429")) {
+      return res.status(429).json({
+        error: "The AI is cooling down. Please try again in 30 seconds.",
+        details: error.message,
+      });
+    }
     res.status(500).json({
       error: "Failed to discover leads via Gemini AI",
       details: error.message,
@@ -235,6 +267,9 @@ Write a polite, value-driven pitch focusing on how fixing these specific digital
     });
   } catch (error: any) {
     console.error("Error generating pitch:", error);
+    if (error?.status === 429 || error?.message?.includes("429")) {
+      return res.status(429).json({ error: "The AI is cooling down. Please try again in 30 seconds." });
+    }
     res.status(500).json({ error: "Failed to generate outreach pitch" });
   }
 });

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { BusinessLead } from '../types';
 import {
   X,
@@ -23,14 +23,22 @@ import {
 interface LeadDetailModalProps {
   lead: BusinessLead | null;
   onClose: () => void;
+  onSavePitch?: (leadId: string, pitch: string) => void;
 }
 
-export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({ lead, onClose }) => {
+export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({ lead, onClose, onSavePitch }) => {
   const [pitchChannel, setPitchChannel] = useState<'email' | 'whatsapp' | 'cold_call'>('email');
   const [pitch, setPitch] = useState<string>('');
   const [isGeneratingPitch, setIsGeneratingPitch] = useState<boolean>(false);
   const [copiedPitch, setCopiedPitch] = useState<boolean>(false);
   const [copiedContact, setCopiedContact] = useState<boolean>(false);
+  const [isSaving, setIsSaving] = useState(false);
+
+  useEffect(() => {
+    if (lead) {
+      setPitch(lead.saved_pitch || '');
+    }
+  }, [lead]);
 
   if (!lead) return null;
 
@@ -44,8 +52,10 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({ lead, onClose 
         body: JSON.stringify({ lead, channel: pitchChannel }),
       });
       const data = await res.json();
-      if (data.pitch) {
+      if (res.ok && data.pitch) {
         setPitch(data.pitch);
+      } else {
+        setPitch(data.error || 'Failed to generate pitch. Please try again.');
       }
     } catch (err) {
       console.error(err);
@@ -75,6 +85,9 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({ lead, onClose 
     poorSEO: true,
     fewReviews: lead.reviewCount < 35,
   };
+
+  const isValidEmail = lead.email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(lead.email);
+  const isValidPhone = lead.phone && /^[\+]?[(]?[0-9]{3}[)]?[-\s\.]?[0-9]{3}[-\s\.]?[0-9]{4,6}$/im.test(lead.phone);
 
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-2 sm:p-4 bg-slate-900/60 backdrop-blur-sm overflow-y-auto animate-fadeIn">
@@ -168,16 +181,30 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({ lead, onClose 
                 <div className="flex items-center text-slate-700 dark:text-slate-300">
                   <Phone className="h-3.5 w-3.5 text-slate-400 mr-2 shrink-0" />
                   <span className="font-semibold text-slate-500 min-w-[70px]">Phone:</span>
-                  <a href={`tel:${lead.phone}`} className="font-bold text-indigo-600 dark:text-indigo-400 hover:underline">
-                    {lead.phone || 'Not Available'}
-                  </a>
+                  <div className="flex items-center space-x-2">
+                    <a href={`tel:${lead.phone}`} className="font-bold text-indigo-600 dark:text-indigo-400 hover:underline">
+                      {lead.phone || 'Not Available'}
+                    </a>
+                    {lead.phone && (
+                      <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${isValidPhone ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'}`}>
+                        {isValidPhone ? 'VALID' : 'UNVERIFIED'}
+                      </span>
+                    )}
+                  </div>
                 </div>
                 <div className="flex items-center text-slate-700 dark:text-slate-300">
                   <Mail className="h-3.5 w-3.5 text-slate-400 mr-2 shrink-0" />
                   <span className="font-semibold text-slate-500 min-w-[70px]">Email:</span>
-                  <a href={`mailto:${lead.email}`} className="font-bold text-indigo-600 dark:text-indigo-400 hover:underline truncate">
-                    {lead.email || 'Not Available'}
-                  </a>
+                  <div className="flex items-center space-x-2">
+                    <a href={`mailto:${lead.email}`} className="font-bold text-indigo-600 dark:text-indigo-400 hover:underline truncate max-w-[150px]">
+                      {lead.email || 'Not Available'}
+                    </a>
+                    {lead.email && (
+                      <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${isValidEmail ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'}`}>
+                        {isValidEmail ? 'VALID' : 'UNVERIFIED'}
+                      </span>
+                    )}
+                  </div>
                 </div>
                 <div className="flex items-start text-slate-700 dark:text-slate-300">
                   <Globe className="h-3.5 w-3.5 text-slate-400 mr-2 shrink-0 mt-0.5" />
@@ -366,17 +393,36 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({ lead, onClose 
               <div className="bg-slate-950 p-4 rounded-xl border border-slate-800 text-xs space-y-2 relative">
                 <div className="flex items-center justify-between text-slate-400 text-[11px] pb-1 border-b border-slate-800">
                   <span className="font-bold uppercase text-indigo-400">Generated Pitch:</span>
-                  <button
-                    onClick={() => copyToClipboard(pitch, 'pitch')}
-                    className="text-indigo-400 hover:text-indigo-300 flex items-center font-semibold cursor-pointer"
-                  >
-                    {copiedPitch ? <Check className="h-3.5 w-3.5 mr-1" /> : <Copy className="h-3.5 w-3.5 mr-1" />}
-                    {copiedPitch ? 'Copied Pitch!' : 'Copy Text'}
-                  </button>
+                  <div className="flex items-center space-x-2">
+                    {onSavePitch && (
+                      <button
+                        onClick={async () => {
+                          setIsSaving(true);
+                          await onSavePitch(lead.id, pitch);
+                          setIsSaving(false);
+                        }}
+                        disabled={isSaving}
+                        className="text-emerald-500 hover:text-emerald-400 flex items-center font-semibold cursor-pointer disabled:opacity-50"
+                      >
+                        {isSaving ? <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" /> : <Check className="h-3.5 w-3.5 mr-1" />}
+                        Save Pitch
+                      </button>
+                    )}
+                    <button
+                      onClick={() => copyToClipboard(pitch, 'pitch')}
+                      className="text-indigo-400 hover:text-indigo-300 flex items-center font-semibold cursor-pointer"
+                    >
+                      {copiedPitch ? <Check className="h-3.5 w-3.5 mr-1" /> : <Copy className="h-3.5 w-3.5 mr-1" />}
+                      {copiedPitch ? 'Copied Pitch!' : 'Copy Text'}
+                    </button>
+                  </div>
                 </div>
-                <div className="whitespace-pre-wrap font-mono text-slate-200 leading-relaxed text-[11px] max-h-48 overflow-y-auto pr-1">
-                  {pitch}
-                </div>
+                <textarea 
+                  value={pitch}
+                  onChange={(e) => setPitch(e.target.value)}
+                  className="w-full bg-slate-900 border border-slate-700 rounded-lg font-mono text-slate-200 leading-relaxed text-[11px] min-h-[12rem] p-3 focus:outline-none focus:border-indigo-500 transition resize-y"
+                  placeholder="Your generated pitch will appear here..."
+                />
               </div>
             )}
           </div>

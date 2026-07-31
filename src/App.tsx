@@ -56,25 +56,56 @@ export default function App() {
   }, []);
 
   // Leads dataset state
-  const [leads, setLeads] = useState<BusinessLead[]>(() => {
-    const savedLeads = localStorage.getItem('ai_leads');
-    if (savedLeads) {
-      try {
-        return JSON.parse(savedLeads);
-      } catch (e) {
-        console.error('Failed to parse leads from local storage', e);
-      }
-    }
-    return [];
-  });
-  
-  // Persist leads to localStorage whenever they change
+  const [leads, setLeads] = useState<BusinessLead[]>([]);
+  const [leadsLoaded, setLeadsLoaded] = useState(false);
+
+  // Load leads from Supabase when session exists, otherwise fallback to local storage
   useEffect(() => {
-    localStorage.setItem('ai_leads', JSON.stringify(leads));
-  }, [leads]);
+    const loadLeads = async () => {
+      if (session) {
+        try {
+          const { data, error } = await supabase
+            .from('leads')
+            .select('*')
+            .order('savedAt', { ascending: false });
+            
+          if (error) throw error;
+          
+          if (data) {
+            setLeads(data as BusinessLead[]);
+          }
+        } catch (err) {
+          console.error('Error fetching leads from Supabase:', err);
+        }
+      } else {
+        const savedLeads = localStorage.getItem('ai_leads');
+        if (savedLeads) {
+          try {
+            setLeads(JSON.parse(savedLeads));
+          } catch (e) {
+            console.error('Failed to parse leads from local storage', e);
+          }
+        }
+      }
+      setLeadsLoaded(true);
+    };
+
+    if (!isAuthChecking) {
+      loadLeads();
+    }
+  }, [session, isAuthChecking]);
+  
+  // Persist leads to localStorage for unauthenticated users as a fallback
+  useEffect(() => {
+    if (!session && leadsLoaded) {
+      localStorage.setItem('ai_leads', JSON.stringify(leads));
+    }
+  }, [leads, session, leadsLoaded]);
 
   // Filters state
-  const [activeTab, setActiveTab] = useState<'all' | 'shortlisted' | 'followup'>('all');
+  const [activeTab, setActiveTab] = useState<'new' | 'all' | 'shortlisted' | 'followup'>('new');
+  const [recentSearchIds, setRecentSearchIds] = useState<string[]>([]);
+  const [selectedLeadIds, setSelectedLeadIds] = useState<string[]>([]);
   const [filters, setFilters] = useState<FilterOptions>({
     searchQuery: '',
     priorityFilter: 'ALL',
@@ -87,6 +118,50 @@ export default function App() {
   const [viewMode, setViewMode] = useState<'table' | 'cards'>('table');
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [searchError, setSearchError] = useState<string | null>(null);
+
+  // Sync state
+  const [unsyncedLeads, setUnsyncedLeads] = useState<BusinessLead[]>([]);
+
+  useEffect(() => {
+    // Check if there are local leads that are not in the DB
+    if (session && leadsLoaded) {
+      const localStr = localStorage.getItem('ai_leads');
+      if (localStr) {
+        try {
+          const local = JSON.parse(localStr) as BusinessLead[];
+          const dbIds = new Set(leads.map(l => l.id));
+          const missing = local.filter(l => !dbIds.has(l.id));
+          if (missing.length > 0) {
+            setUnsyncedLeads(missing);
+          }
+        } catch(e) {}
+      }
+    }
+  }, [session, leads, leadsLoaded]);
+
+  const handleSyncLocalLeads = async () => {
+    if (!session || unsyncedLeads.length === 0) return;
+    try {
+      // Old leads in local storage have a non-standard ID (e.g., 'lead-1234...'). 
+      // Supabase requires standard UUIDs, so we must regenerate them.
+      const syncedLeads = unsyncedLeads.map(l => ({
+        ...l,
+        id: crypto.randomUUID(), 
+        user_id: session.user.id 
+      }));
+      
+      const { error } = await supabase.from('leads').upsert(syncedLeads);
+      if (error) throw error;
+      
+      setLeads(prev => [...syncedLeads, ...prev]);
+      setUnsyncedLeads([]);
+      localStorage.removeItem('ai_leads'); // clear local storage since we migrated
+      alert('Successfully synced local leads to the database!');
+    } catch (error) {
+      console.error('Failed to sync', error);
+      alert('Failed to sync leads to the database.');
+    }
+  };
 
   // Modals state
   const [selectedLead, setSelectedLead] = useState<BusinessLead | null>(null);
@@ -108,13 +183,52 @@ export default function App() {
       const data = await response.json();
 
       if (data.success && Array.isArray(data.leads)) {
-        // Find newly discovered leads
-        const existingIds = new Set(leads.map((l) => l.id));
-        const newLeads = data.leads.filter((l: BusinessLead) => !existingIds.has(l.id));
+        // Find newly discovered leads with smart deduplication
+        const newValidLeads: BusinessLead[] = [];
+        const currentSearchIds: string[] = [];
+
+        for (const lead of data.leads) {
+          const checkDuplicate = (existing: BusinessLead) => {
+             const cleanString = (str?: string) => (str || '').trim().toLowerCase().replace(/\s+/g, ' ');
+             
+             const matchWebsite = existing.website && lead.website && cleanString(existing.website) === cleanString(lead.website);
+             const matchPhone = existing.phone && lead.phone && cleanString(existing.phone) === cleanString(lead.phone);
+             
+             const existingLocation = cleanString(`${existing.city} ${existing.state || ''}`);
+             const newLocation = cleanString(`${lead.city} ${lead.state || ''}`);
+             const sameLocation = existingLocation.includes(cleanString(lead.city)) || newLocation.includes(cleanString(existing.city));
+             
+             const matchNameCity = cleanString(existing.name) === cleanString(lead.name) && sameLocation;
+             
+             return matchWebsite || matchPhone || matchNameCity;
+          };
+
+          // Check for duplicate in existing leads OR leads we just added in this batch
+          const isDuplicate = leads.find(checkDuplicate) || newValidLeads.find(checkDuplicate);
+
+          if (isDuplicate) {
+             if (!currentSearchIds.includes(isDuplicate.id)) {
+               currentSearchIds.push(isDuplicate.id);
+             }
+          } else {
+             newValidLeads.push(lead);
+             currentSearchIds.push(lead.id);
+          }
+        }
+
+        setRecentSearchIds(currentSearchIds);
+        setActiveTab('new');
         
-        if (newLeads.length > 0) {
-          // Update local state (which automatically saves to localStorage via useEffect)
-          setLeads((prev) => [...newLeads, ...prev]);
+        if (newValidLeads.length > 0) {
+          // If authenticated, save to database
+          if (session) {
+            const leadsToInsert = newValidLeads.map(l => ({ ...l, user_id: session.user.id }));
+            const { error } = await supabase.from('leads').upsert(leadsToInsert);
+            if (error) console.error("Error saving leads to Supabase:", error);
+          }
+          
+          // Update local state
+          setLeads((prev) => [...newValidLeads, ...prev]);
         }
       } else {
         setSearchError(data.error || 'Unable to fetch leads for this location.');
@@ -129,23 +243,89 @@ export default function App() {
 
   const handleAddCustomLead = async (newLead: BusinessLead) => {
     try {
+      if (session) {
+        const { error } = await supabase.from('leads').insert({ ...newLead, user_id: session.user.id });
+        if (error) throw error;
+      }
       setLeads((prev) => [newLead, ...prev]);
     } catch (err) {
       console.error('Error adding custom lead:', err);
-      alert('Failed to save lead to local storage.');
+      alert('Failed to save lead to database.');
     }
   };
 
   const handleUpdateStatus = async (leadId: string, status: 'new' | 'shortlisted' | 'followup') => {
     try {
+      if (session) {
+        const { error } = await supabase.from('leads').update({ status }).eq('id', leadId);
+        if (error) throw error;
+      }
       setLeads((prev) => 
-        prev.map((lead) => 
-          lead.id === leadId ? { ...lead, status } : lead
-        )
+        prev.map((l) => (l.id === leadId ? { ...l, status } : l))
       );
     } catch (err) {
       console.error('Error updating status:', err);
-      alert('Failed to update lead status. Please try again.');
+    }
+  };
+
+  const handleSavePitch = async (leadId: string, pitch: string) => {
+    try {
+      if (session) {
+        const { error } = await supabase.from('leads').update({ saved_pitch: pitch }).eq('id', leadId);
+        if (error) throw error;
+      }
+      setLeads((prev) => 
+        prev.map((l) => (l.id === leadId ? { ...l, saved_pitch: pitch } : l))
+      );
+      if (selectedLead && selectedLead.id === leadId) {
+        setSelectedLead({ ...selectedLead, saved_pitch: pitch });
+      }
+    } catch (err) {
+      console.error('Error saving pitch:', err);
+      alert('Failed to save pitch to database.');
+    }
+  };
+
+  const handleToggleSelection = (leadId: string, checked: boolean) => {
+    setSelectedLeadIds(prev => 
+      checked ? [...prev, leadId] : prev.filter(id => id !== leadId)
+    );
+  };
+
+  const handleSelectAll = (checked: boolean) => {
+    setSelectedLeadIds(checked ? filteredLeads.map(l => l.id) : []);
+  };
+
+  const handleBulkDelete = async () => {
+    if (selectedLeadIds.length === 0) return;
+    if (window.confirm(`Are you sure you want to delete ${selectedLeadIds.length} leads?`)) {
+      if (session) {
+        await supabase.from('leads').delete().in('id', selectedLeadIds);
+      }
+      setLeads(prev => prev.filter(l => !selectedLeadIds.includes(l.id)));
+      setSelectedLeadIds([]);
+    }
+  };
+
+  const handleBulkStatus = async (status: 'new' | 'shortlisted' | 'followup') => {
+    if (selectedLeadIds.length === 0) return;
+    if (session) {
+      await supabase.from('leads').update({ status }).in('id', selectedLeadIds);
+    }
+    setLeads(prev => prev.map(l => selectedLeadIds.includes(l.id) ? { ...l, status } : l));
+    setSelectedLeadIds([]);
+  };
+
+  const handleDeleteLead = async (leadId: string) => {
+    try {
+      if (session) {
+        const { error } = await supabase.from('leads').delete().eq('id', leadId);
+        if (error) throw error;
+      }
+      setLeads((prev) => prev.filter((lead) => lead.id !== leadId));
+    } catch (err) {
+      console.error('Error deleting lead:', err);
+      alert('Failed to delete lead. Please try again.');
     }
   };
 
@@ -191,15 +371,17 @@ export default function App() {
   // Tab Counts based on the base filters
   const shortlistedCount = useMemo(() => baseFilteredLeads.filter(l => l.status === 'shortlisted').length, [baseFilteredLeads]);
   const followupCount = useMemo(() => baseFilteredLeads.filter(l => l.status === 'followup').length, [baseFilteredLeads]);
-  const newCount = useMemo(() => baseFilteredLeads.filter(l => !l.status || l.status === 'new').length, [baseFilteredLeads]);
+  const newCount = useMemo(() => baseFilteredLeads.filter(l => recentSearchIds.includes(l.id)).length, [baseFilteredLeads, recentSearchIds]);
+  const allCount = baseFilteredLeads.length;
 
   // Final filtered and sorted leads
   const filteredLeads = useMemo(() => {
     return baseFilteredLeads
       .filter((lead) => {
-        if (activeTab === 'all' && (lead.status === 'shortlisted' || lead.status === 'followup')) return false;
+        if (activeTab === 'new' && !recentSearchIds.includes(lead.id)) return false;
         if (activeTab === 'shortlisted' && lead.status !== 'shortlisted') return false;
         if (activeTab === 'followup' && lead.status !== 'followup') return false;
+        // activeTab === 'all' shows everything
         return true;
       })
       .sort((a, b) => {
@@ -283,10 +465,40 @@ export default function App() {
           </div>
         )}
 
+        {unsyncedLeads.length > 0 && (
+          <div className="bg-amber-50 dark:bg-amber-950/80 border border-amber-200 dark:border-amber-900 p-4 rounded-xl flex items-center justify-between text-xs text-amber-800 dark:text-amber-200">
+            <div className="flex items-center space-x-2">
+              <Database className="h-4 w-4 shrink-0 text-amber-500" />
+              <span>You have {unsyncedLeads.length} leads saved locally that aren't in your cloud database.</span>
+            </div>
+            <button
+              onClick={handleSyncLocalLeads}
+              className="bg-amber-600 hover:bg-amber-700 text-white font-bold py-1.5 px-3 rounded-lg ml-2 cursor-pointer transition flex items-center space-x-1"
+            >
+              <RefreshCw className="h-3 w-3" />
+              <span>Sync to Cloud</span>
+            </button>
+          </div>
+        )}
+
         <DashboardStats leads={leads} />
 
         {/* Tab Navigation */}
         <div className="flex border-b border-slate-200 dark:border-slate-800">
+          <button
+            onClick={() => setActiveTab('new')}
+            className={`flex items-center space-x-2 py-3 px-4 text-sm font-medium border-b-2 transition-colors ${
+              activeTab === 'new' 
+                ? 'border-indigo-500 text-indigo-600 dark:text-indigo-400' 
+                : 'border-transparent text-slate-500 hover:text-slate-700 hover:border-slate-300 dark:text-slate-400 dark:hover:text-slate-300'
+            }`}
+          >
+            <List className="h-4 w-4" />
+            <span>Latest Search</span>
+            <span className="ml-1.5 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 py-0.5 px-2 rounded-full text-xs">
+              {newCount}
+            </span>
+          </button>
           <button
             onClick={() => setActiveTab('all')}
             className={`flex items-center space-x-2 py-3 px-4 text-sm font-medium border-b-2 transition-colors ${
@@ -295,10 +507,10 @@ export default function App() {
                 : 'border-transparent text-slate-500 hover:text-slate-700 hover:border-slate-300 dark:text-slate-400 dark:hover:text-slate-300'
             }`}
           >
-            <List className="h-4 w-4" />
-            <span>New Leads</span>
+            <Database className="h-4 w-4" />
+            <span>All Leads</span>
             <span className="ml-1.5 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 py-0.5 px-2 rounded-full text-xs">
-              {newCount}
+              {allCount}
             </span>
           </button>
           <button
@@ -351,10 +563,24 @@ export default function App() {
               </span>
             )}
           </div>
+          {selectedLeadIds.length > 0 && (
+            <div className="flex items-center space-x-2">
+              <span className="font-semibold text-blue-600 dark:text-blue-400">{selectedLeadIds.length} selected</span>
+              <button onClick={() => handleBulkStatus('shortlisted')} className="px-2 py-1 bg-amber-100 text-amber-700 hover:bg-amber-200 dark:bg-amber-900/40 dark:text-amber-400 rounded transition font-medium">Shortlist</button>
+              <button onClick={handleBulkDelete} className="px-2 py-1 bg-rose-100 text-rose-700 hover:bg-rose-200 dark:bg-rose-900/40 dark:text-rose-400 rounded transition font-medium">Delete</button>
+            </div>
+          )}
         </div>
 
         {viewMode === 'table' ? (
-          <LeadTable leads={filteredLeads} onSelectLead={(lead) => setSelectedLead(lead)} onUpdateStatus={handleUpdateStatus} />
+          <LeadTable 
+            leads={filteredLeads} 
+            selectedLeadIds={selectedLeadIds}
+            onSelectLead={(lead) => setSelectedLead(lead)} 
+            onUpdateStatus={handleUpdateStatus} 
+            onToggleSelection={handleToggleSelection}
+            onSelectAll={handleSelectAll}
+          />
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {filteredLeads.map((lead) => (
@@ -378,7 +604,11 @@ export default function App() {
       </footer>
 
       {selectedLead && (
-        <LeadDetailModal lead={selectedLead} onClose={() => setSelectedLead(null)} />
+        <LeadDetailModal 
+          lead={selectedLead} 
+          onClose={() => setSelectedLead(null)} 
+          onSavePitch={handleSavePitch}
+        />
       )}
 
       {showExportModal && (

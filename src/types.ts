@@ -34,6 +34,7 @@ export interface BusinessLead {
   recommendedServices: string[];
   savedAt?: string;
   notes?: string;
+  saved_pitch?: string;
   status?: 'new' | 'shortlisted' | 'followup';
 }
 

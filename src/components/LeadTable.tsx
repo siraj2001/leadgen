@@ -4,11 +4,14 @@ import { Star, MapPin, ExternalLink, Globe, Phone, Mail, ChevronRight, AlertCirc
 
 interface LeadTableProps {
   leads: BusinessLead[];
+  selectedLeadIds?: string[];
   onSelectLead: (lead: BusinessLead) => void;
   onUpdateStatus?: (leadId: string, status: 'new' | 'shortlisted' | 'followup') => void;
+  onToggleSelection?: (leadId: string, checked: boolean) => void;
+  onSelectAll?: (checked: boolean) => void;
 }
 
-export const LeadTable: React.FC<LeadTableProps> = ({ leads, onSelectLead, onUpdateStatus }) => {
+export const LeadTable: React.FC<LeadTableProps> = ({ leads, selectedLeadIds = [], onSelectLead, onUpdateStatus, onToggleSelection, onSelectAll }) => {
   if (leads.length === 0) {
     return (
       <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-12 text-center">
@@ -53,12 +56,23 @@ export const LeadTable: React.FC<LeadTableProps> = ({ leads, onSelectLead, onUpd
         <table className="w-full min-w-[720px] text-left text-xs border-collapse">
           <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-800/90 backdrop-blur-xs text-slate-500 dark:text-slate-400 font-semibold uppercase tracking-widest text-[11px] border-b border-slate-200 dark:border-slate-800">
             <tr>
+              {onSelectAll && (
+                <th scope="col" className="px-5 py-3.5 w-10">
+                  <input
+                    type="checkbox"
+                    className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                    checked={leads.length > 0 && selectedLeadIds.length === leads.length}
+                    onChange={(e) => onSelectAll(e.target.checked)}
+                    aria-label="Select all leads"
+                  />
+                </th>
+              )}
               <th scope="col" className="px-5 py-3.5">Business Name</th>
-              <th scope="col" className="px-5 py-3.5">Category</th>
-              <th scope="col" className="px-5 py-3.5">Location</th>
+              <th scope="col" className="px-5 py-3.5 hidden sm:table-cell">Category</th>
+              <th scope="col" className="px-5 py-3.5 hidden md:table-cell">Location</th>
               <th scope="col" className="px-5 py-3.5 text-center">Score</th>
               <th scope="col" className="px-5 py-3.5">Priority</th>
-              <th scope="col" className="px-5 py-3.5">Recommended Service</th>
+              <th scope="col" className="px-5 py-3.5 hidden lg:table-cell">Recommended Service</th>
               <th scope="col" className="px-5 py-3.5 text-right">Action</th>
             </tr>
           </thead>
@@ -69,6 +83,18 @@ export const LeadTable: React.FC<LeadTableProps> = ({ leads, onSelectLead, onUpd
                 onClick={() => onSelectLead(lead)}
                 className="hover:bg-blue-50/40 dark:hover:bg-slate-800/50 transition-colors cursor-pointer group"
               >
+                {/* Checkbox */}
+                {onToggleSelection && (
+                  <td className="px-5 py-3.5" onClick={(e) => e.stopPropagation()}>
+                    <input
+                      type="checkbox"
+                      className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                      checked={selectedLeadIds.includes(lead.id)}
+                      onChange={(e) => onToggleSelection(lead.id, e.target.checked)}
+                    />
+                  </td>
+                )}
+                
                 {/* Business Name */}
                 <td className="px-5 py-3.5">
                   <div className="font-semibold text-sm text-slate-900 dark:text-white group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">
@@ -92,12 +118,12 @@ export const LeadTable: React.FC<LeadTableProps> = ({ leads, onSelectLead, onUpd
                 </td>
 
                 {/* Category */}
-                <td className="px-5 py-3.5 text-xs text-slate-500 dark:text-slate-400">
+                <td className="px-5 py-3.5 text-xs text-slate-500 dark:text-slate-400 hidden sm:table-cell">
                   {lead.industry || lead.category}
                 </td>
 
                 {/* Location */}
-                <td className="px-5 py-3.5 text-xs text-slate-600 dark:text-slate-300">
+                <td className="px-5 py-3.5 text-xs text-slate-600 dark:text-slate-300 hidden md:table-cell">
                   <div className="flex items-center">
                     <MapPin className="h-3.5 w-3.5 text-slate-400 mr-1 shrink-0" />
                     <span>{lead.city}{lead.state ? `, ${lead.state}` : ''}</span>
@@ -117,7 +143,7 @@ export const LeadTable: React.FC<LeadTableProps> = ({ leads, onSelectLead, onUpd
                 </td>
 
                 {/* Recommended Service */}
-                <td className="px-5 py-3.5 whitespace-nowrap">
+                <td className="px-5 py-3.5 whitespace-nowrap hidden lg:table-cell">
                   <span className="px-2.5 py-1 bg-blue-50 dark:bg-blue-950/70 text-blue-700 dark:text-blue-300 rounded-md text-[11px] font-medium border border-blue-100 dark:border-blue-900 whitespace-nowrap max-w-[220px] truncate inline-block align-middle" title={lead.recommendedServices?.[0] || 'Website Redesign'}>
                     {lead.recommendedServices?.[0] || 'Website Redesign'}
                   </span>

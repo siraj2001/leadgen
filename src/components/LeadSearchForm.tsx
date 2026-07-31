@@ -30,17 +30,24 @@ export const LeadSearchForm: React.FC<LeadSearchFormProps> = ({ onSearch, isLoad
   const [country, setCountry] = useState('');
   const [loadingStep, setLoadingStep] = useState(0);
 
+  React.useEffect(() => {
+    let interval: NodeJS.Timeout;
+    if (isLoading) {
+      setLoadingStep(1);
+      interval = setInterval(() => {
+        setLoadingStep((prev) => (prev < 3 ? prev + 1 : prev));
+      }, 2000);
+    } else {
+      setLoadingStep(0);
+    }
+    return () => clearInterval(interval);
+  }, [isLoading]);
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!category.trim() || !city.trim()) return;
 
     if (isLoading) return;
-
-    // Simulate step progress for user feedback
-    setLoadingStep(1);
-    const interval = setInterval(() => {
-      setLoadingStep((prev) => (prev < 3 ? prev + 1 : prev));
-    }, 1200);
 
     onSearch({
       category: category.trim(),
@@ -48,11 +55,6 @@ export const LeadSearchForm: React.FC<LeadSearchFormProps> = ({ onSearch, isLoad
       state: state.trim(),
       country: country.trim() || 'Global',
     });
-
-    setTimeout(() => {
-      clearInterval(interval);
-      setLoadingStep(0);
-    }, 4500);
   };
 
   const handleApplyPreset = (preset: typeof PRESET_SEARCH_EXAMPLES[0]) => {
@@ -108,6 +110,7 @@ export const LeadSearchForm: React.FC<LeadSearchFormProps> = ({ onSearch, isLoad
                 ))}
               </datalist>
             </div>
+            <p className="text-[10px] text-slate-500 mt-1">You can type any custom category, or choose from the list.</p>
           </div>
 
           {/* City */}
